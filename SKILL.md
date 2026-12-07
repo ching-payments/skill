@@ -534,6 +534,25 @@ const disc = await ching('/discounts', {
 
 `value_type` is `percent` (basis points), `amount` (agorot off; needs `currency`), or `override` (agorot target unit price; needs `currency`, optional `value_tax_mode`). Only `name`, `active`, the active window, the redemption caps, and `metadata` are editable after creation - value/type/target/duration are frozen so already-applied discounts keep their terms. Archive a rule with `POST /discounts/:id/archive`; already-attached discounts run out their own duration.
 
+**Intro price** ("first month ₪1, then ₪290"): a `prices` rule with `value_type: 'override'`, `currency: 'ils'` and `duration: 'once'` (or `n_charges` for several discounted periods). To make the intro last a number of days instead of a whole period, add `intro_period_days` (with `duration: 'once'` only): the first period is that many days, the first renewal is a pro-rata charge that completes the original first period, and the full price follows on the original billing day. Customers get an email 7 days before the regular price starts.
+
+```js
+await ching('/discounts', {
+  method: 'POST',
+  body: JSON.stringify({
+    name: '14 days for ₪1',
+    redemption: 'automatic',
+    target_type: 'prices',
+    targets: ['price_recurringMonthly'],
+    value_type: 'override',
+    value: 100,                // ₪1, VAT inclusive
+    currency: 'ils',
+    duration: 'once',
+    intro_period_days: 14,     // day 14: pro-rata rest of month 1; then full price
+  }),
+});
+```
+
 Apply a code three ways:
 
 ```js

@@ -487,6 +487,25 @@ const disc = await ching('/discounts', {
 
 `value_type` הוא `percent` (basis points), `amount` (אגורות להפחתה; דורש `currency`), או `override` (אגורות כמחיר יחידה היעד; דורש `currency`, ו-`value_tax_mode` אופציונלי). אחרי היצירה ניתנים לעריכה רק `name`, `active`, חלון ה-active, מכסות ה-redemption, ו-`metadata` - value/type/target/duration מוקפאים כדי שהנחות שכבר הוחלו ישמרו על התנאים שלהן. ארכוב כלל עם `POST /discounts/:id/archive`; הנחות שכבר משויכות ממצות את ה-duration שלהן.
 
+**מחיר היכרות** ("חודש ראשון ב-1 ₪ ואז 290 ₪"): כלל `prices` עם `value_type: 'override'`, `currency: 'ils'` ו-`duration: 'once'` (או `n_charges` לכמה תקופות מוזלות). כדי שמחיר ההיכרות יימשך מספר ימים ולא תקופה שלמה מוסיפים `intro_period_days` (רק עם `duration: 'once'`): התקופה הראשונה נמשכת מספר הימים הזה, החידוש הראשון הוא חיוב יחסי שמשלים את התקופה הראשונה המקורית, ומשם המחיר המלא ביום החיוב המקורי. הלקוח מקבל מייל 7 ימים לפני שהמחיר הרגיל מתחיל.
+
+```js
+await ching('/discounts', {
+  method: 'POST',
+  body: JSON.stringify({
+    name: '14 יום ב-1 ₪',
+    redemption: 'automatic',
+    target_type: 'prices',
+    targets: ['price_recurringMonthly'],
+    value_type: 'override',
+    value: 100,                // 1 ₪ כולל מע"מ
+    currency: 'ils',
+    duration: 'once',
+    intro_period_days: 14,     // ביום 14: חיוב יחסי עד סוף החודש הראשון, ואז מחיר מלא
+  }),
+});
+```
+
 מחילים קוד בשלוש דרכים:
 
 ```js
