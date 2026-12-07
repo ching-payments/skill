@@ -108,7 +108,7 @@ Statuses: `pending`, `requires_action`, `succeeded`, `canceled`, `failed`, `expi
 | Method | Path | Purpose |
 |--------|------|---------|
 | POST | `/subscriptions` | Create. Required: `customer`, `price` (must be recurring). Optional: `payment_method` (required for paid prices; may be omitted only when the price has `unit_amount === 0`), `discounts` (array of `{ code }` or `{ discount: "disc_*" }` entries to attach; automatic product/price rules targeting this price attach on their own too), `metadata`. Each attached rule becomes an `applied_discount` (`di_*`) that reduces the first and renewal charges for its `duration`. |
-| GET | `/subscriptions/:id` | Retrieve (expanded `items`). Also returns a next-charge estimate: `next_charge_subtotal` (gross before discounts), `next_charge_discount_amount`, `next_charge_amount` (charged amount = subtotal - discount), all agorot, plus `next_charge_discounts` (one entry per discount reducing that charge: `name`, `value_type`, `value`, `duration`, `amount_off`, and `charges_remaining` for `n_charges` / `ends_at` for `until_date`, both null otherwise). Empty/absent when no discount applies. GET-only - not on list or create. Also carries `pending_price`/`pending_effective_at` - the price a scheduled plan change will switch to at renewal (both null when none pending). |
+| GET | `/subscriptions/:id` | Retrieve (expanded `items`). Also returns a next-charge estimate: `next_charge_subtotal` (gross before discounts), `next_charge_discount_amount`, `next_charge_amount` (charged amount = subtotal - discount), all agorot, plus `next_charge_discounts` (one entry per discount reducing that charge: `name`, `value_type`, `value`, `duration`, `amount_off`, and `charges_remaining` for `n_charges` / `ends_at` for `until_date`, both null otherwise). When the next renewal is the pro-rata completion of an intro period, `next_charge_subtotal` is already the pro-rata amount. Empty/absent when no discount applies. GET-only - not on list or create. Also carries `pending_price`/`pending_effective_at` - the price a scheduled plan change will switch to at renewal (both null when none pending). |
 | GET | `/subscriptions` | List up to 100 most-recent (each row carries `customer_name`; `items` empty and the `next_charge_*` estimate omitted - fetch the single subscription for those). Query parameters are not honoured. |
 | POST | `/subscriptions/:id/cancel` | Cancel. Optional body: `cancel_at_period_end` (boolean, default false). |
 | POST | `/subscriptions/:id/change_price` | Switch the subscription to a different recurring price without canceling. Required body: `price` (recurring price visibleId; a one-time price is rejected with `price_not_recurring`). Optional: `change_timing` (`immediately` \| `at_period_end`). Auto-routes by default: an **upgrade** (new price costs more per day) applies now and is charged **prorated for the days left** in the current period (`current_period_end` is unchanged - the full price bills at the unchanged renewal); a **downgrade** is scheduled to apply at `current_period_end`. The current period is never refunded, so `change_timing: immediately` on a downgrade returns `400 DOWNGRADE_IMMEDIATE_NOT_SUPPORTED`; `at_period_end` defers an upgrade to renewal with no charge now. Returns `{ kind: upgrade\|downgrade\|same, applied, scheduled_for, charge_amount, charge_currency, subscription }` - `applied` true when the new price is live now (else scheduled), `charge_amount`/`charge_currency` describe the prorated charge taken now (null when nothing charged). An applied upgrade swaps the item and issues a tax document (`charge.succeeded`); either path fires `subscription.updated`. Switching to the current price is a no-op (`kind: same`) that clears any pending change. |
@@ -151,12 +151,15 @@ A **discount rule** (`disc_*`) reduces what a customer pays. It is either **auto
 | `duration` | yes | `once`, `n_charges`, `until_date`, or `forever` - how long the rule keeps reducing once attached to a subscription. |
 | `duration_charges` | when `n_charges` | Positive integer. |
 | `duration_until` | when `until_date` | ISO 8601 datetime. |
+| `intro_period_days` | no | Positive integer, max 3650; only with `duration: "once"` (else `400 intro_period_days_requires_once`). Intro price by days: a subscription that starts with this rule reducing its first charge gets a first period of this many days instead of a full interval, its first renewal is a pro-rata charge (full price × remaining days of the original first period ÷ days in that period, line suffixed `(חיוב יחסי עד DATE)`), and after that it renews at the full price on the original billing day. Ignored when it is not shorter than the first full period. Example: monthly ₪290, 14 days at ₪1 → ₪1 today, ~₪160 on day 14, ₪290 a month after signup. |
 | `active_from` / `active_until` | no | ISO 8601 window the rule is eligible. |
 | `max_redemptions` / `max_redemptions_per_customer` | no | Positive integer caps. |
 | `active` | no | Boolean, default true. |
 | `metadata` | no | Object. |
 
-Discount object (`object: "discount"`): `id`, `name`, `redemption`, `code`, `target_type`, `targets` (resolved visibleIds), `value_type`, `value`, `value_tax_mode`, `currency`, `duration`, `duration_charges`, `duration_until`, `active_from`, `active_until`, `max_redemptions`, `max_redemptions_per_customer`, `times_redeemed`, `active`, `archived`, `metadata`, `livemode`, `created`.
+Discount object (`object: "discount"`): `id`, `name`, `redemption`, `code`, `target_type`, `targets` (resolved visibleIds), `value_type`, `value`, `value_tax_mode`, `currency`, `duration`, `duration_charges`, `duration_until`, `intro_period_days`, `active_from`, `active_until`, `max_redemptions`, `max_redemptions_per_customer`, `times_redeemed`, `active`, `archived`, `metadata`, `livemode`, `created`.
+
+Customers get an email 7 days before a completed intro price is followed by the regular price (no API call needed).
 
 Applied-discount status (`di_*`): `active` (still reducing charges), `completed` (its duration ran out), `canceled` (the subscription ended or the merchant detached it).
 
@@ -234,7 +237,7 @@ All errors return HTTP 4xx/5xx with body:
 }
 ```
 
-Common codes: `WRONG_CREDENTIALS` (401), `NO_ACCESS` (403), `LIVE_KEY_INACTIVE` (403), `NOT_FOUND` (404), `INVALID_FIELD` (422), `EMAIL_EXISTS` (409), `PROJECT_NOT_FOUND` (404).
+Common codes: `WRONG_CREDENTIALS` (401), `NO_ACCESS` (403), `LIVE_KEY_INACTIVE` (403), `NOT_FOUND` (404), `INVALID_FIELD` (422), `EMAIL_EXISTS` (409), `PROJECT_NOT_FOUND` (404), `PROJECT_ARCHIVED` (403 - the project was archived from the dashboard; its keys stop working until it is restored).
 
 ## Conventions
 
