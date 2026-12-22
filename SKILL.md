@@ -577,7 +577,7 @@ await ching('/subscriptions', {
 });
 ```
 
-Each attached rule becomes an **applied discount** (`di_*`, status `active` → `completed`/`canceled`). The webhooks are `discount.created`/`updated`/`deleted` (rule lifecycle) and `discount.applied`/`discount.expired` (per-subscription). See `references/api-endpoints.md` for the full field list and `references/webhook-events.md` for payloads.
+Each attached rule becomes an **applied discount** (`di_*`, status `active` → `completed`/`canceled`). The webhooks are `discount.created`/`updated`/`deleted` (rule lifecycle) and `discount.applied`/`discount.expired`/`discount.removed` (per-subscription). A subscription's attached discounts are in its `discounts[]`; add one later with `POST /subscriptions/:id/discounts` (`discount` or `code`) and remove one with `DELETE /subscriptions/:id/discounts/:applied_id`. See `references/api-endpoints.md` for the full field list and `references/webhook-events.md` for payloads.
 
 ### Step 7: Verify and handle webhooks
 
@@ -633,6 +633,7 @@ Event types you must handle for a basic SaaS:
 | `refund.created` | Update internal accounting |
 | `discount.applied` | (if you use coupons) A discount attached to a subscription; payload is an `applied_discount` |
 | `discount.expired` | (if you use coupons) A subscription discount's duration ran out; charges return to full price |
+| `discount.removed` | (if you use coupons) You removed a discount from a subscription |
 
 Full payload structure and the complete event catalog are in `references/webhook-events.md`.
 

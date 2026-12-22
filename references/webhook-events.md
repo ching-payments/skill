@@ -132,8 +132,9 @@ A standalone CLI verifier is bundled at `scripts/verify-webhook.py`.
 | `discount.created` | A discount rule was created via `POST /discounts`. | Discount (`disc_*`) |
 | `discount.updated` | A rule's mutable fields or its targets changed. | Discount |
 | `discount.deleted` | A rule was archived (soft-deleted) via `POST /discounts/:id/archive`. | Discount |
-| `discount.applied` | A rule was attached to a subscription (at checkout-confirm or subscription create) and became an applied-discount. `data` is an `applied_discount`: `{ object, subscription, discount_row_id, livemode, created }`. | Applied discount |
+| `discount.applied` | A rule was attached to a subscription (checkout confirm, `POST /subscriptions`, or `POST /subscriptions/:id/discounts`) and became an applied-discount. `data` is an `applied_discount`: `{ id (di_*), object, subscription (sub_*), customer (cus_*), discount (disc_*), status, charges_applied, livemode, created }` (`discount_row_id` is an internal id kept for compatibility - use `discount`). | Applied discount |
 | `discount.expired` | An applied-discount's `duration` ran out at a renewal (its `status` moved to `completed`); it no longer reduces future charges. Same `applied_discount` payload. | Applied discount |
+| `discount.removed` | The merchant removed an applied discount via `DELETE /subscriptions/:id/discounts/:applied_id` (`status: canceled`); it no longer reduces future charges. Same `applied_discount` payload. | Applied discount |
 
 ## Lifecycle examples
 
