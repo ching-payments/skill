@@ -205,7 +205,7 @@ async function ching(path, init = {}) {
 }
 ```
 
-אין עדיין idempotency keys; מבצעים dedupe של כתיבות בצד שלכם, באמצעות אילוץ DB או טבלת hashes של בקשות.
+שולחים כותרת `Idempotency-Key` (למשל UUID לכל פעולה) בכל `POST` שמזיז כסף או יוצר משהו: חיובים, מנויים, החזרים. אם בקשה נתקעה, שולחים אותה שוב עם **אותו מפתח**: בתוך 24 שעות CHING מחזיר את התשובה המקורית (עם `Idempotent-Replayed: true`) ולא מחייב פעמיים. אותו מפתח עם גוף אחר מחזיר `400 idempotency_key_reused`.
 
 ### שלב 4: חיוב חד-פעמי עם Checkout Sessions
 
@@ -629,6 +629,11 @@ return Response.redirect(portal.url, 303);
 6. מבצעים החזר, מוודאים `refund.created`.
 7. פותחים את ה-Billing Portal, מבטלים את המנוי, מוודאים `subscription.canceled`.
 
+כשלונות וחידושים במצב בדיקה:
+- כרטיס `4000 0000 0000 0002` נדחה כבר בטופס ה-sandbox (שום דבר לא נשמר).
+- כרטיס `4000 0000 0000 0341` נשמר כרגיל, ואז **כל חיוב עליו נדחה**: פתיחת מנוי, חידוש, ניסיון חוזר, שדרוג. אפשר ליצור אותו ישירות עם `POST /payment_methods/test-card` ו-`card_index: 3`.
+- `POST /subscriptions/:id/simulate_renewal` מריץ את החידוש (או את הניסיון החוזר הבא) עכשיו, בלי לחכות לסוף התקופה. פותחים מנוי על כרטיס תקין, מעבירים אותו לכרטיס 0341 עם `POST /subscriptions/:id/payment_method`, וקוראים לו כמה פעמים כדי לעבור `past_due` → ניסיונות חוזרים → `canceled` ולבדוק את הטיפול ב-`charge.failed` וב-`subscription.past_due`. מחזירים לכרטיס תקין וקוראים שוב כדי לראות התאוששות.
+
 טאנלים לפיתוח: משתמשים ב-`ngrok http 3000` (או `cloudflared tunnel`) ומדביקים את ה-URL הציבורי בקונפיג הוובהוק בדשבורד. אסור להפנות וובהוקי production לטאנל.
 
 ## דוגמאות
@@ -734,9 +739,9 @@ return Response.redirect(portal.url, 303);
 - Checkout sessions פגים אחרי 30 דקות, setup sessions אחרי 24 שעות, טוקני billing portal אחרי כשעה. תמיד יוצרים session חדש לכל הפניה. אסור לקאש URL.
 - ההפניה ל-`success_url` היא ל-UX בלבד. אירועי וובהוק הם הסיגנל היחיד האמין להצלחת תשלום. אסור לתת הרשאה רק על בסיס עמוד ההצלחה.
 - מפתחות `ck_live_*` חסומים עד שהסוחר משלים KYC ב-Grow ומקשר זהות עסקית. פיתוח מקומי תמיד במצב test.
-- אין עדיין idempotency keys. עוטפים כתיבות במפתח dedupe משלכם (לדוגמה `INSERT ... ON CONFLICT` על hash של בקשה) כדי לשרוד retries.
+- שולחים `Idempotency-Key` בכתיבות ומשתמשים באותו מפתח כשמנסים שוב אחרי timeout. מפתח חי 24 שעות, לכל פרויקט ומצב בנפרד.
 - ל-CLI אין פקודת `listen` להעברת וובהוקים. משתמשים ב-`ngrok` או `cloudflared tunnel` כדי לחשוף endpoint מקומי בזמן פיתוח.
-- ניסיונות retry של מנויים רצים בימים 3, 7 ו-14 אחרי renewal שנכשל, ואז ביטול. בונים את מיילי ה-dunning סביב `subscription.updated` עם `status: 'past_due'`.
+- כברירת מחדל חידוש שנכשל נוסה שוב אחרי 3, 7 ו-14 ימים, ואז המנוי מבוטל. בעל העסק יכול לשנות את המרווחים או להשאיר את המנוי ב-`past_due` (הגדרות → חיוב מנוי שנכשל). בונים את ה-dunning סביב `subscription.past_due` (כולל `next_retry_at`) ו-`subscription.canceled` עם `reason: dunning_exhausted`.
 
 ## פתרון בעיות
 
