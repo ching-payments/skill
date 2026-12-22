@@ -200,7 +200,7 @@ Error shape (always returned with `success: false`):
 }
 ```
 
-There are no idempotency keys yet; deduplicate writes on your side using a database constraint or a request-hash table.
+Send an `Idempotency-Key` header (e.g. a UUID per logical operation) on every `POST` that moves money or creates something - charges, subscriptions, refunds. If a request times out, retry it with the **same key**: within 24 hours CHING returns the original response (with `Idempotent-Replayed: true`) instead of charging twice. Reusing a key with a different body returns `400 idempotency_key_reused`.
 
 ### Step 4: Run a one-time charge with Checkout Sessions
 
@@ -678,6 +678,11 @@ Portal tokens expire after **~1 hour**. Re-create per visit; do not cache the UR
 6. Issue a refund, verify `refund.created`.
 7. Open the Billing Portal, cancel the subscription, verify `subscription.canceled`.
 
+Failures and renewals in test mode:
+- Card `4000 0000 0000 0002` is declined when entered on the sandbox form (nothing is saved).
+- Card `4000 0000 0000 0341` saves fine, then **every charge on it declines** - subscription start, renewal, dunning retry, upgrade. Mint one directly with `POST /payment_methods/test-card` and `card_index: 3`.
+- `POST /subscriptions/:id/simulate_renewal` runs the renewal (or the next dunning retry) now instead of waiting for the period to end. Subscribe on a good card, swap to the 0341 card with `POST /subscriptions/:id/payment_method`, then call it repeatedly to walk `past_due` → retries → `canceled` and test your `charge.failed` / `subscription.past_due` handling. Swap back to a good card and call it once more to see the recovery.
+
 Dev tunnels: use `ngrok http 3000` (or `cloudflared tunnel`) and paste the public URL into the dashboard webhook config. Do not point production webhooks at a tunnel.
 
 ## Examples
@@ -781,9 +786,9 @@ Official sources for verifying and updating the information in this skill:
 - Checkout sessions expire after 30 minutes, setup sessions after 24 hours, billing portal tokens after ~1 hour. Always create a fresh session per redirect; never cache a session URL.
 - The `success_url` redirect is for UX only. Webhook events are the only trustworthy signal of payment success. Never grant entitlement on the success page alone.
 - `ck_live_*` keys are blocked until the merchant completes Grow KYC and links a business identity. Local development is always test mode.
-- There are no idempotency keys yet. Wrap writes with your own dedupe key (e.g., `INSERT ... ON CONFLICT` on a request hash) to survive retries.
+- Send `Idempotency-Key` on writes and reuse the same key when retrying after a timeout; keys live 24 hours, per project and mode.
 - The CLI has no `listen` command for forwarding webhooks. Use `ngrok` or `cloudflared tunnel` to expose your local endpoint during development.
-- Subscription retries run at days 3, 7, and 14 after a failed renewal, then cancel. Build your dunning emails around `subscription.updated` with `status: 'past_due'`.
+- By default a failed renewal is retried 3, 7 and 14 days apart, then the subscription is canceled; the merchant can change the gaps or keep it `past_due` instead (dashboard Settings → Failed renewals). Build dunning around `subscription.past_due` (it carries `next_retry_at`) and `subscription.canceled` with `reason: dunning_exhausted`.
 
 ## Troubleshooting
 
