@@ -34,7 +34,7 @@ Mode toggle: send `X-Livemode: false` to force test mode (live keys default to l
 | POST | `/customers/:id` | Update. All fields optional. Fires `customer.updated`. |
 | POST | `/customers/upsert` | Create-or-update by `identifyBy` (`email` / `taxId` / `phone`). Patches the most-recent match in the current mode, else creates. Response carries `action: "created" | "updated"`; `name` required only on create. Fires `customer.created` or `customer.updated`. |
 | GET | `/customers/:id` | Retrieve a single customer. |
-| GET | `/customers` | List. Returns up to 100 most-recent customers; query parameters are not honoured. Soft-deleted customers are excluded. |
+| GET | `/customers` | List, newest first. Soft-deleted customers are excluded. Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 | DELETE | `/customers/:id` | Soft-delete (tombstone). Charges/documents/subscriptions keep referencing it; saved cards are detached. Returns `409 CUSTOMER_HAS_ACTIVE_SUBSCRIPTION` if a subscription is `active`/`trialing`/`past_due` (cancel it first). Idempotent. Fires `customer.deleted`. |
 | GET | `/customers/:id/payment_methods` | List active saved cards on the customer. |
 | GET | `/customers/:id/payment_methods/inactive` | List detached cards (history). |
@@ -55,7 +55,7 @@ There is **no** top-level `GET /payment_methods` listing across the project; que
 |--------|------|---------|
 | POST | `/charges` | Create. Required: `customer`, `payment_method`, `amount` (positive integer, agorot). Optional: `currency` (default `ils`), `description`, `installments: { count }` (`count` integer min 1, default 1), `metadata`. Always automatic capture - the saved-card API does not accept `capture_method=manual` (use checkout sessions for that). |
 | GET | `/charges/:id` | Retrieve a charge. Response includes `capture_method`, `authorized_at`, `capturable_until`, `captured_at`, `amount_captured`, `cancellation_reason` for J4J5 manual-capture charges. |
-| GET | `/charges` | List up to 100 most-recent. Optional `?customer=cus_*` filter (other query params are ignored). |
+| GET | `/charges` | List, newest first. Optional `?customer=cus_*` and `?subscription=sub_*` filters. Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 | POST | `/charges/:id/capture` | Capture a manual-capture charge currently in `requires_capture`. Optional body: `amount` (integer agorot, partial capture - must be ≤ original authorized amount; difference auto-released to customer). Fires `charge.captured`, issues the tax document, emails the receipt. Errors: `charge_not_capturable`, `capture_amount_too_large`, `charge_authorization_expired`, `provider_error`. |
 | POST | `/charges/:id/cancel` | Cancel (void) a manual-capture charge in `requires_capture`. Optional body: `cancellation_reason` (`requested_by_customer` / `fraudulent` / `abandoned`; default `requested_by_customer`). Fires `charge.canceled`. CHING-side release is immediate; customer's bank may take up to 10 days to release the hold. Errors: `charge_not_cancelable`. For captured charges use `POST /refunds` instead. |
 
@@ -96,7 +96,7 @@ Charge `capture_method`: `automatic` (default; J4 - charge immediately) or `manu
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/setup_sessions` | Create. Required: `customer`, `success_url`, `cancel_url`. Optional: `metadata`. Returns `{ id, url, expires_at }`. TTL 24 hours. |
+| POST | `/setup_sessions` | Create. Required: `customer`, `success_url`, `cancel_url`. Optional: `metadata`, `subscription` (`sub_*` of the same customer, `active`/`trialing`/`past_due`: when the session succeeds the new card becomes that subscription's payment method - a hosted update-card page). Returns `{ id, url, expires_at, subscription }`. TTL 24 hours. |
 | GET | `/setup_sessions/:id` | Merchant-authenticated retrieve. |
 | POST | `/setup_sessions/:id/cancel` | Cancel a pending setup session. No body. |
 | GET | `/setup_sessions/:id/public` | Public, no auth. Used by the hosted page. |
@@ -109,12 +109,13 @@ Statuses: `pending`, `requires_action`, `succeeded`, `canceled`, `failed`, `expi
 |--------|------|---------|
 | POST | `/subscriptions` | Create. Required: `customer`, `price` (must be recurring). Optional: `payment_method` (required for paid prices; may be omitted only when the price has `unit_amount === 0`), `discounts` (array of `{ code }` or `{ discount: "disc_*" }` entries to attach; automatic product/price rules targeting this price attach on their own too), `metadata`. Each attached rule becomes an `applied_discount` (`di_*`) that reduces the first and renewal charges for its `duration`. |
 | GET | `/subscriptions/:id` | Retrieve (expanded `items`). Also returns a next-charge estimate: `next_charge_subtotal` (gross before discounts), `next_charge_discount_amount`, `next_charge_amount` (charged amount = subtotal - discount), all agorot, plus `next_charge_discounts` (one entry per discount reducing that charge: `name`, `value_type`, `value`, `duration`, `amount_off`, and `charges_remaining` for `n_charges` / `ends_at` for `until_date`, both null otherwise). When the next renewal is the pro-rata completion of an intro period, `next_charge_subtotal` is already the pro-rata amount. When a scheduled plan change (`pending_price`) takes effect at the next renewal, the estimate is already at the pending price - the price the renewal will charge. Empty/absent when no discount applies. GET-only - not on list or create. Also carries `pending_price`/`pending_effective_at` - the price a scheduled plan change will switch to at renewal (both null when none pending). |
-| GET | `/subscriptions` | List up to 100 most-recent (each row carries `customer_name`; `items` empty and the `next_charge_*` estimate omitted - fetch the single subscription for those). Query parameters are not honoured. |
+| GET | `/subscriptions` | List, newest first (each row carries `customer_name`). Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 | POST | `/subscriptions/:id/cancel` | Cancel. Optional body: `cancel_at_period_end` (boolean, default false). `true` keeps the subscription running until `current_period_end`, then the renewal cron cancels it (`subscription.updated` now, `subscription.canceled` at period end). `false` cancels **immediately and for good**, also when a cancellation was already scheduled (it overrides it and returns `cancel_at_period_end: false`) - it never undoes a scheduled cancellation; use `/resume` for that. Cancelling an already-canceled subscription is a no-op. |
 | POST | `/subscriptions/:id/resume` | Undo a scheduled cancellation (`cancel_at_period_end: true`). The subscription keeps its period and renews as usual - no charge now, no new subscription. Returns the subscription (same shape as GET) and fires `subscription.updated` with `cancel_at_period_end: false`. No-op (no event) when nothing is scheduled. `409 subscription_not_resumable` for a `canceled`/`incomplete_expired` subscription - create a new one instead. |
-| POST | `/subscriptions/:id/change_price` | Switch the subscription to a different recurring price without canceling. Required body: `price` (recurring price visibleId; a one-time price is rejected with `price_not_recurring`). Optional: `change_timing` (`immediately` \| `at_period_end`). Auto-routes by default: an **upgrade** (new price costs more per day) applies now and is charged **prorated for the days left** in the current period (`current_period_end` is unchanged - the full price bills at the unchanged renewal); a **downgrade** is scheduled to apply at `current_period_end`. The current period is never refunded, so `change_timing: immediately` on a downgrade returns `400 DOWNGRADE_IMMEDIATE_NOT_SUPPORTED`; `at_period_end` defers an upgrade to renewal with no charge now. Returns `{ kind: upgrade\|downgrade\|same, applied, scheduled_for, charge_amount, charge_currency, subscription }` - `applied` true when the new price is live now (else scheduled), `charge_amount`/`charge_currency` describe the prorated charge taken now (null when nothing charged). An applied upgrade swaps the item and issues a tax document (`charge.succeeded`); either path fires `subscription.updated`. Switching to the current price is a no-op (`kind: same`) that clears any pending change. |
+| POST | `/subscriptions/:id/change_price` | Switch the subscription to a different recurring price without canceling. Required body: `price` (recurring price visibleId; a one-time price is rejected with `price_not_recurring`). Optional: `change_timing` (`immediately` \| `at_period_end`). Auto-routes by default: an **upgrade** (new price costs more per day) applies now and is charged **prorated for the days left** in the current period **minus a credit for the unused part of the old plan** - the smaller of the old plan's price and what was actually paid this period, times the share of the period left; same currency and billing cycle only, none during a trial. Optional `credit_unused: false` charges the prorated new price in full. (`current_period_end` is unchanged - the full price bills at the unchanged renewal); a **downgrade** is scheduled to apply at `current_period_end`. The current period is never refunded, so `change_timing: immediately` on a downgrade returns `400 DOWNGRADE_IMMEDIATE_NOT_SUPPORTED`; `at_period_end` defers an upgrade to renewal with no charge now. Returns `{ kind: upgrade\|downgrade\|same, applied, scheduled_for, charge_amount, charge_currency, credit_amount, subscription }` - `applied` true when the new price is live now (else scheduled), `charge_amount`/`charge_currency` describe the prorated charge taken now (null when nothing charged). An applied upgrade swaps the item and issues a tax document (`charge.succeeded`); either path fires `subscription.updated`. Switching to the current price is a no-op (`kind: same`) that clears any pending change. |
 | POST | `/subscriptions/:id/discounts` | Attach a discount to a running subscription (compensation: a free month, 50% off the next charge). Required body: `discount` (`disc_*` visibleId). Nothing is charged now - the discount reduces the next renewal(s) according to its `duration` (100% + `once` = the next renewal is free; `n_charges` = the next N). For `active` / `trialing` / `past_due` subscriptions (`409 subscription_not_discountable` otherwise). The discount must be on, inside its `active_from`/`active_until` window, under its `max_redemptions` caps, target the subscription's product or price and match its currency (`409 discount_inactive` / `discount_max_redemptions_reached`, `400 discount_not_applicable`). Intro-by-days discounts are start-only (`400 discount_not_supported`). The same discount can't be active twice (`409 discount_already_attached`). Returns the subscription; `next_charge_*` shows the reduced amount. Fires `discount.applied`. |
 | POST | `/subscriptions/:id/delay_next_charge` | Give free days: push the next charge out. Required body: `days` (integer 1-365). Extends the current period (or trial) and moves `billing_cycle_anchor` by the same days, so every later renewal moves too (the billing day shifts; the renewal after the delay is a full period). Nothing charged or refunded. `active` / `trialing` only - a `past_due` charge is already owed (`409 subscription_not_delayable`; attach a discount instead). `409 subscription_renewing` if it's renewing at that moment - fetch and retry. Fires `subscription.updated` with the new `current_period_end` and `previous_period_end`. |
+| POST | `/subscriptions/:id/payment_method` | Move the subscription onto another saved card of the same customer: renewals (and a pending dunning retry) charge it. Required body: `payment_method` (`pm_*`). Nothing charged now. Renewals always charge the subscription's own card, not the customer's default, so this (or a setup session created with `subscription`) is how a customer changes cards. A `past_due` subscription whose retries stopped for lack of a card is retried on the next cron run. Errors: `400 payment_method_not_owned`, `400 payment_method_inactive`, `409 subscription_not_updatable`. Fires `subscription.updated` with `default_payment_method`. |
 | GET | `/subscriptions/:id/public` | Customer-facing, uses callback token. |
 
 Statuses: `active`, `canceled`, `incomplete`, `incomplete_expired`, `past_due`, `trialing`.
@@ -131,7 +132,7 @@ A **discount rule** (`disc_*`) reduces what a customer pays. It is either **auto
 | Method | Path | Purpose |
 |--------|------|---------|
 | POST | `/discounts` | Create a rule. See body fields below. Fires `discount.created`. |
-| GET | `/discounts` | List up to 100 most-recent rules. |
+| GET | `/discounts` | List, newest first. Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 | GET | `/discounts/:id` | Retrieve a rule (includes its resolved `targets`). |
 | POST | `/discounts/:id` | Update **mutable** fields only: `name`, `active`, `active_from`, `active_until`, `max_redemptions`, `max_redemptions_per_customer`, `metadata`. Value/type/target_type/duration are frozen once the rule exists so already-applied discounts keep their terms. Fires `discount.updated`. |
 | POST | `/discounts/:id/targets` | Replace the full set of product/price targets: body `{ targets: [visibleId, ...] }`. Ids must match the rule's `target_type` (`products` → `prod_*`, `prices` → `price_*`). Rejected for `order` rules with `targets_not_supported`. Fires `discount.updated`. |
@@ -174,7 +175,7 @@ To use a code at checkout, send it via `coupon_codes` on `POST /checkout_session
 |--------|------|---------|
 | POST | `/refunds` | Required: `charge`, `amount` (positive integer, agorot). Optional: `reason` (`requested_by_customer` / `duplicate` / `fraudulent`), `metadata`. There is no "defaults to remaining" - the caller must supply the exact amount. |
 | GET | `/refunds/:id` | Retrieve. |
-| GET | `/refunds` | List. |
+| GET | `/refunds` | List, newest first. Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 
 Statuses: `pending`, `succeeded`, `failed`.
 
@@ -186,7 +187,7 @@ Statuses: `pending`, `succeeded`, `failed`.
 | POST | `/products/:id` | Update. All fields optional: `name`, `description` (nullable), `image_url` (nullable URL), `features` (nullable array), `active` (bool), `unlisted` (bool), `metadata`. |
 | POST | `/products/upload_image` | Upload an image and get back a URL to use as `image_url`. Required: `content` (base64, no `data:` prefix, max ~2MB). Optional: `content_type` (`image/png` / `image/jpeg` / `image/webp` / `image/gif`; default `image/png`), `filename` (without extension). |
 | GET | `/products/:id` | Retrieve. |
-| GET | `/products` | List. |
+| GET | `/products` | List, newest first. Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 
 ## Prices
 
@@ -196,7 +197,7 @@ Statuses: `pending`, `succeeded`, `failed`.
 | POST | `/prices/:id` | Update (strict — unknown fields rejected). Required: `apply_mode` (`now` / `new_subscribers_only` / `scheduled`). Optional: `unit_amount`, `trial_period_days` (nullable), `tax_mode`, `effective_date` (ISO 8601 datetime; required when `apply_mode === "scheduled"`), `metadata`. |
 | DELETE | `/prices/:id/pending_migration` | Cancel a previously-scheduled price change before it takes effect. No body. |
 | GET | `/prices/:id` | Retrieve. |
-| GET | `/prices` | List. Optional `?product=prod_*` filter and `?active=true|false|all` (default returns active only). |
+| GET | `/prices` | List. Optional `?product=prod_*` filter and `?active=true|false|all` (default returns active only). Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 
 ## Webhook endpoints
 
@@ -216,7 +217,7 @@ Statuses: `pending`, `succeeded`, `failed`.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/documents` | List up to 100 most-recent documents on the project. Query parameters are not honoured. |
+| GET | `/documents` | List, newest first. Paginated: `limit` (1-100, default 100) and `starting_after` (last `id` of the previous page); the response carries `has_more`. |
 | GET | `/documents/:id` | Retrieve metadata. |
 | GET | `/documents/:id/pdf` | Download PDF binary. |
 
@@ -246,6 +247,6 @@ Common codes: `WRONG_CREDENTIALS` (401), `NO_ACCESS` (403), `LIVE_KEY_INACTIVE` 
 
 - All amount fields are integers in **agorot** (1 ILS = 100 agorot). Never send floats.
 - All timestamps are ISO 8601 UTC strings.
-- List responses are `{ success: true, data: [...] }` — there is no `object: "list"` envelope and no `has_more` flag.
-- List endpoints currently return up to 100 most-recent rows; there is no `limit` or `starting_after` pagination yet. Server-side filtering is supported only on `GET /charges?customer=...` and `GET /prices?product=...&active=...`.
+- List responses are `{ success: true, has_more, data: [...] }` — there is no `object: "list"` envelope.
+- List endpoints return newest first and page with `limit` (1-100, default 100) and `starting_after` (the last `id` you got); keep going while `has_more` is true. An unknown cursor returns `400 invalid_starting_after`. Server-side filtering is supported only on `GET /charges?customer=...&subscription=...` and `GET /prices?product=...&active=...`.
 - No idempotency keys. Implement client-side dedupe for writes.
